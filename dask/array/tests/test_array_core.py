@@ -3559,6 +3559,38 @@ def test_memmap():
             target._mmap.close()
 
 
+@pytest.mark.parametrize("mmap_mode", ["r", None])
+def test_from_npy_stack_without_info(tmp_path, mmap_mode):
+    x = np.arange(12).reshape(4, 3)
+    np.save(tmp_path / "second.npy", x[1:])
+    np.save(tmp_path / "first.npy", x[:1])
+    (tmp_path / "notes.txt").touch()
+    result = da.from_npy_stack(tmp_path, mmap_mode=mmap_mode)
+    assert result.chunks == ((1, 3), (3,))
+    assert_eq(result, x)
+
+
+@pytest.mark.parametrize(
+    "other", [np.ones((2, 4)), np.ones((2, 3), dtype="i4"), np.ones(3)]
+)
+def test_from_npy_stack_incompatible_files(tmp_path, other):
+    np.save(tmp_path / "a.npy", np.ones((1, 3)))
+    np.save(tmp_path / "b.npy", other)
+    with pytest.raises(ValueError, match="b.npy"):
+        da.from_npy_stack(tmp_path)
+
+
+def test_from_npy_stack_empty_directory(tmp_path):
+    with pytest.raises(ValueError, match="No .npy files"):
+        da.from_npy_stack(tmp_path)
+
+
+def test_from_npy_stack_scalar(tmp_path):
+    np.save(tmp_path / "scalar.npy", np.array(42))
+    with pytest.raises(ValueError, match="scalar"):
+        da.from_npy_stack(tmp_path)
+
+
 def test_to_npy_stack():
     x = np.arange(5 * 10 * 10).reshape((5, 10, 10))
     d = da.from_array(x, chunks=(2, 4, 4))
