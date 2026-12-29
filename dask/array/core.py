@@ -6121,6 +6121,39 @@ def to_npy_stack(dirname, x, axis=0):
     compute_as_if_collection(Array, graph, list(dsk))
 
 
+def _infer_npy_stack(dirname, mmap_mode):
+    with os.scandir(dirname) as entries:
+        paths = sorted(
+            entry.path
+            for entry in entries
+            if entry.name.endswith(".npy") and entry.is_file()
+        )
+    if not paths:
+        raise ValueError(f"No .npy files found in {dirname}")
+
+    lengths = []
+    for path in paths:
+        # Inspect one memory map at a time without reading the array into memory.
+        array = np.load(path, mmap_mode="r", allow_pickle=False)
+        if not array.ndim:
+            raise ValueError(f"Cannot concatenate scalar array in {path}")
+        if not lengths:
+            dtype = array.dtype
+            shape = array.shape[1:]
+        elif array.dtype != dtype or array.shape[1:] != shape:
+            raise ValueError(f"Incompatible dtype or trailing dimensions in {path}")
+        lengths.append(array.shape[0])
+        del array
+
+    chunks = (tuple(lengths),) + tuple((size,) for size in shape)
+    name = "from-npy-stack-" + tokenize(paths, mmap_mode, chunks, dtype)
+    graph = {
+        (name, i) + (0,) * len(shape): (np.load, path, mmap_mode)
+        for i, path in enumerate(paths)
+    }
+    return Array(graph, name, chunks, dtype)
+
+
 def from_npy_stack(dirname, mmap_mode="r"):
     """Load dask array from stack of npy files
 
@@ -6133,7 +6166,9 @@ def from_npy_stack(dirname, mmap_mode="r"):
     Parameters
     ----------
     dirname: string
-        Directory of .npy files
+        Directory of .npy files. Without an ``info`` file, arrays are concatenated
+        along axis 0 in lexicographic filename order, with one chunk per file.
+        Arrays must have the same dtype and matching dimensions after axis 0.
     mmap_mode: (None or 'r')
         Read data in memory map mode
 
@@ -6141,7 +6176,12 @@ def from_npy_stack(dirname, mmap_mode="r"):
     --------
     to_npy_stack
     """
-    with open(os.path.join(dirname, "info"), "rb") as f:
+    try:
+        f = open(os.path.join(dirname, "info"), "rb")
+    except FileNotFoundError:
+        return _infer_npy_stack(dirname, mmap_mode)
+
+    with f:
         info = pickle.load(f)
 
     dtype = info["dtype"]
